@@ -1,28 +1,31 @@
 #!/usr/bin/env python
-""" Downloads FaceForensics++ and Deep Fake Detection public data release
-Example usage:
-    see -h or https://github.com/ondyari/FaceForensics
-"""
 # -*- coding: utf-8 -*-
+"""
+Downloads FaceForensics++ and DeepFakeDetection public datasets.
+
+Example usage:
+    python faceforensics_download.py -d original -t videos -c raw ./downloads
+
+More info: https://github.com/ondyari/FaceForensics
+"""
+
 import argparse
 import os
-import urllib
 import urllib.request
 import tempfile
 import time
 import sys
 import json
-import random
 from tqdm import tqdm
-from os.path import join
+from os.path import join, isfile, dirname
 
+# ---------------- Constants ----------------
 
-# URLs and filenames
 FILELIST_URL = 'misc/filelist.json'
-DEEPFEAKES_DETECTION_URL = 'misc/deepfake_detection_filenames.json'
-DEEPFAKES_MODEL_NAMES = ['decoder_A.h5', 'decoder_B.h5', 'encoder.h5',]
+DEEPFAKE_DETECTION_URL = 'misc/deepfake_detection_filenames.json'
 
-# Parameters
+DEEPFAKES_MODEL_NAMES = ['decoder_A.h5', 'decoder_B.h5', 'encoder.h5']
+
 DATASETS = {
     'original_youtube_videos': 'misc/downloaded_youtube_videos.zip',
     'original_youtube_videos_info': 'misc/downloaded_youtube_videos_info.zip',
@@ -33,225 +36,132 @@ DATASETS = {
     'Face2Face': 'manipulated_sequences/Face2Face',
     'FaceSwap': 'manipulated_sequences/FaceSwap',
     'NeuralTextures': 'manipulated_sequences/NeuralTextures'
-    }
-ALL_DATASETS = ['original', 'DeepFakeDetection_original', 'Deepfakes',
-                'DeepFakeDetection', 'Face2Face', 'FaceSwap',
-                'NeuralTextures']
+}
+
+ALL_DATASETS = list(DATASETS.keys())
 COMPRESSION = ['raw', 'c23', 'c40']
 TYPE = ['videos', 'masks', 'models']
-SERVERS = ['EU', 'EU2', 'CA']
+SERVERS = {
+    'EU': 'http://canis.vc.in.tum.de:8100/',
+    'EU2': 'http://kaldir.vc.in.tum.de/faceforensics/',
+    'CA': 'http://falas.cmpt.sfu.ca:8100/'
+}
 
+
+# ---------------- Argument Parsing ----------------
 
 def parse_args():
-    parser = argparse.ArgumentParser(
-        description='Downloads FaceForensics v2 public data release.',
-        formatter_class=argparse.ArgumentDefaultsHelpFormatter
-    )
-    parser.add_argument('output_path', type=str, help='Output directory.')
-    parser.add_argument('-d', '--dataset', type=str, default='all',
-                        help='Which dataset to download, either pristine or '
-                             'manipulated data or the downloaded youtube '
-                             'videos.',
-                        choices=list(DATASETS.keys()) + ['all']
-                        )
-    parser.add_argument('-c', '--compression', type=str, default='raw',
-                        help='Which compression degree. All videos '
-                             'have been generated with h264 with a varying '
-                             'codec. Raw (c0) videos are lossless compressed.',
-                        choices=COMPRESSION
-                        )
-    parser.add_argument('-t', '--type', type=str, default='videos',
-                        help='Which file type, i.e. videos, masks, for our '
-                             'manipulation methods, models, for Deepfakes.',
-                        choices=TYPE
-                        )
-    parser.add_argument('-n', '--num_videos', type=int, default=None,
-                        help='Select a number of videos number to '
-                             "download if you don't want to download the full"
-                             ' dataset.')
-    parser.add_argument('--server', type=str, default='EU',
-                        help='Server to download the data from. If you '
-                             'encounter a slow download speed, consider '
-                             'changing the server.',
-                        choices=SERVERS
-                        )
+    parser = argparse.ArgumentParser(description="Download FaceForensics++ dataset")
+    
+    parser.add_argument('output_path', type=str, help='Directory to save the dataset')
+    parser.add_argument('-d', '--dataset', default='all', choices=ALL_DATASETS + ['all'], help='Dataset to download')
+    parser.add_argument('-c', '--compression', default='raw', choices=COMPRESSION, help='Compression type')
+    parser.add_argument('-t', '--type', default='videos', choices=TYPE, help='Type of data to download')
+    parser.add_argument('-n', '--num_videos', type=int, help='Limit the number of videos downloaded')
+    parser.add_argument('--server', default='EU', choices=SERVERS.keys(), help='Server to download from')
+
     args = parser.parse_args()
 
-    # URLs
-    server = args.server
-    if server == 'EU':
-        server_url = 'http://canis.vc.in.tum.de:8100/'
-    elif server == 'EU2':
-        server_url = 'http://kaldir.vc.in.tum.de/faceforensics/'
-    elif server == 'CA':
-        server_url = 'http://falas.cmpt.sfu.ca:8100/'
-    else:
-        raise Exception('Wrong server name. Choices: {}'.format(str(SERVERS)))
-    args.tos_url = server_url + 'webpage/FaceForensics_TOS.pdf'
-    args.base_url = server_url + 'v3/'
-    args.deepfakes_model_url = server_url + 'v3/manipulated_sequences/' + \
-                               'Deepfakes/models/'
-
+    args.base_url = SERVERS[args.server] + 'v3/'
+    args.tos_url = SERVERS[args.server] + 'webpage/FaceForensics_TOS.pdf'
+    args.deepfakes_model_url = args.base_url + 'manipulated_sequences/Deepfakes/models/'
+    
     return args
 
 
-
-def download_files(filenames, base_url, output_path, report_progress=True):
-    os.makedirs(output_path, exist_ok=True)
-    if report_progress:
-        filenames = tqdm(filenames)
-    for filename in filenames:
-        download_file(base_url + filename, join(output_path, filename))
-
+# ---------------- Helpers ----------------
 
 def reporthook(count, block_size, total_size):
-    global start_time
-    if count == 0:
-        start_time = time.time()
-        return
-    duration = time.time() - start_time
+    duration = time.time() - reporthook.start_time
     progress_size = int(count * block_size)
-    speed = int(progress_size / (1024 * duration))
+    speed = int(progress_size / (1024 * duration + 1))
     percent = int(count * block_size * 100 / total_size)
-    sys.stdout.write("\rProgress: %d%%, %d MB, %d KB/s, %d seconds passed" %
-                     (percent, progress_size / (1024 * 1024), speed, duration))
+    sys.stdout.write(f"\rProgress: {percent}% | {progress_size // (1024 ** 2)} MB | {speed} KB/s | {int(duration)}s elapsed")
     sys.stdout.flush()
 
 
-def download_file(url, out_file, report_progress=False):
-    out_dir = os.path.dirname(out_file)
-    if not os.path.isfile(out_file):
-        fh, out_file_tmp = tempfile.mkstemp(dir=out_dir)
-        f = os.fdopen(fh, 'w')
-        f.close()
-        if report_progress:
-            urllib.request.urlretrieve(url, out_file_tmp,
-                                       reporthook=reporthook)
-        else:
-            urllib.request.urlretrieve(url, out_file_tmp)
-        os.rename(out_file_tmp, out_file)
+def download_file(url, dest_path, report_progress=False):
+    os.makedirs(dirname(dest_path), exist_ok=True)
+    if isfile(dest_path):
+        tqdm.write(f"[SKIP] File already exists: {dest_path}")
+        return
+    tmp_fd, tmp_file = tempfile.mkstemp(dir=dirname(dest_path))
+    os.close(tmp_fd)
+    if report_progress:
+        reporthook.start_time = time.time()
+        urllib.request.urlretrieve(url, tmp_file, reporthook=reporthook)
     else:
-        tqdm.write('WARNING: skipping download of existing file ' + out_file)
+        urllib.request.urlretrieve(url, tmp_file)
+    os.rename(tmp_file, dest_path)
 
+
+def download_files(filenames, base_url, output_path):
+    os.makedirs(output_path, exist_ok=True)
+    for file in tqdm(filenames, desc="Downloading files"):
+        url = base_url + file
+        path = join(output_path, file)
+        download_file(url, path, report_progress=True)
+
+
+# ---------------- Main Function ----------------
 
 def main(args):
-    # TOS
-    print('By pressing any key to continue you confirm that you have agreed '\
-          'to the FaceForensics terms of use as described at:')
-    print(args.tos_url)
-    print('***')
-    print('Press any key to continue, or CTRL-C to exit.')
-    _ = input('')
+    print(f"⚠️  You must agree to the terms at: {args.tos_url}")
+    input("Press ENTER to continue or CTRL+C to cancel...")
 
-    # Extract arguments
-    c_datasets = [args.dataset] if args.dataset != 'all' else ALL_DATASETS
-    c_type = args.type
-    c_compression = args.compression
-    num_videos = args.num_videos
-    output_path = args.output_path
-    os.makedirs(output_path, exist_ok=True)
+    datasets_to_download = [args.dataset] if args.dataset != 'all' else ALL_DATASETS
 
-    # Check for special dataset cases
-    for dataset in c_datasets:
+    for dataset in datasets_to_download:
         dataset_path = DATASETS[dataset]
-        # Special cases
+
         if 'original_youtube_videos' in dataset:
-            # Here we download the original youtube videos zip file
-            print('Downloading original youtube videos.')
-            if not 'info' in dataset_path:
-                print('Please be patient, this may take a while (~40gb)')
-                suffix = ''
-            else:
-            	suffix = 'info'
-            download_file(args.base_url + '/' + dataset_path,
-                          out_file=join(output_path,
-                                        'downloaded_videos{}.zip'.format(
-                                            suffix)),
-                          report_progress=True)
-            return
+            print(f"📦 Downloading YouTube videos zip: {dataset}")
+            suffix = 'info' if 'info' in dataset else ''
+            zip_name = f'downloaded_videos{suffix}.zip'
+            download_file(args.base_url + dataset_path, join(args.output_path, zip_name), report_progress=True)
+            continue
 
-        # Else: regular datasets
-        print('Downloading {} of dataset "{}"'.format(
-            c_type, dataset_path
-        ))
+        print(f"📥 Downloading '{args.type}' from dataset: {dataset_path}")
 
-        # Get filelists and video lenghts list from server
+        # Download file list
         if 'DeepFakeDetection' in dataset_path or 'actors' in dataset_path:
-        	filepaths = json.loads(urllib.request.urlopen(args.base_url + '/' + 
-                DEEPFEAKES_DETECTION_URL).read().decode("utf-8"))
-        	if 'actors' in dataset_path:
-        		filelist = filepaths['actors']
-        	else:
-        		filelist = filepaths['DeepFakesDetection']
-        elif 'original' in dataset_path:
-            # Load filelist from server
-            file_pairs = json.loads(urllib.request.urlopen(args.base_url + '/' +
-                FILELIST_URL).read().decode("utf-8"))
-            filelist = []
-            for pair in file_pairs:
-            	filelist += pair
+            data = json.loads(urllib.request.urlopen(args.base_url + DEEPFAKE_DETECTION_URL).read())
+            filelist = data['actors'] if 'actors' in dataset_path else data['DeepFakesDetection']
         else:
-            # Load filelist from server
-            file_pairs = json.loads(urllib.request.urlopen(args.base_url + '/' + 
-                FILELIST_URL).read().decode("utf-8"))
-            # Get filelist
-            filelist = []
-            for pair in file_pairs:
-                filelist.append('_'.join(pair))
-                if c_type != 'models':
-                    filelist.append('_'.join(pair[::-1]))
-        # Maybe limit number of videos for download
-        if num_videos is not None and num_videos > 0:
-        	print('Downloading the first {} videos'.format(num_videos))
-        	filelist = filelist[:num_videos]
+            data = json.loads(urllib.request.urlopen(args.base_url + FILELIST_URL).read())
+            filelist = ['_'.join(pair) for pair in data]
+            if args.type != 'models':
+                filelist += ['_'.join(pair[::-1]) for pair in data]
 
-        # Server and local paths
-        dataset_videos_url = args.base_url + '{}/{}/{}/'.format(
-            dataset_path, c_compression, c_type)
-        dataset_mask_url = args.base_url + '{}/{}/videos/'.format(
-            dataset_path, 'masks', c_type)
+        if args.num_videos:
+            filelist = filelist[:args.num_videos]
+            print(f"🔢 Limiting to {args.num_videos} videos")
 
-        if c_type == 'videos':
-            dataset_output_path = join(output_path, dataset_path, c_compression,
-                                       c_type)
-            print('Output path: {}'.format(dataset_output_path))
-            filelist = [filename + '.mp4' for filename in filelist]
-            download_files(filelist, dataset_videos_url, dataset_output_path)
-        elif c_type == 'masks':
-            dataset_output_path = join(output_path, dataset_path, c_type,
-                                       'videos')
-            print('Output path: {}'.format(dataset_output_path))
+        # Output directories and URLs
+        if args.type == 'videos':
+            ext = '.mp4'
+            url = f"{args.base_url}{dataset_path}/{args.compression}/videos/"
+            output_dir = join(args.output_path, dataset_path, args.compression, 'videos')
+        elif args.type == 'masks':
             if 'original' in dataset:
-                if args.dataset != 'all':
-                    print('Only videos available for original data. Aborting.')
-                    return
-                else:
-                    print('Only videos available for original data. '
-                          'Skipping original.\n')
-                    continue
-            filelist = [filename + '.mp4' for filename in filelist]
-            download_files(filelist, dataset_mask_url, dataset_output_path)
+                tqdm.write("⚠️ Masks not available for original data. Skipping...")
+                continue
+            ext = '.mp4'
+            url = f"{args.base_url}{dataset_path}/masks/videos/"
+            output_dir = join(args.output_path, dataset_path, 'masks', 'videos')
+        else:  # models
+            if dataset != 'Deepfakes':
+                tqdm.write("❌ Models are only available for Deepfakes.")
+                continue
+            ext = ''
+            url = args.deepfakes_model_url
+            output_dir = join(args.output_path, dataset_path, 'models')
 
-        # Else: models for deepfakes
-        else:
-            if dataset != 'Deepfakes' and c_type == 'models':
-                print('Models only available for Deepfakes. Aborting')
-                return
-            dataset_output_path = join(output_path, dataset_path, c_type)
-            print('Output path: {}'.format(dataset_output_path))
+        filenames = [f + ext for f in filelist] if ext else filelist
+        download_files(filenames, url, output_dir)
 
-            # Get Deepfakes models
-            for folder in tqdm(filelist):
-                folder_filelist = DEEPFAKES_MODEL_NAMES
 
-                # Folder paths
-                folder_base_url = args.deepfakes_model_url + folder + '/'
-                folder_dataset_output_path = join(dataset_output_path,
-                                                  folder)
-                download_files(folder_filelist, folder_base_url,
-                               folder_dataset_output_path,
-                               report_progress=False)   # already done
-
+# ---------------- Entry Point ----------------
 
 if __name__ == "__main__":
     args = parse_args()
